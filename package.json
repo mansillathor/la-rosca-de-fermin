@@ -1,0 +1,21 @@
+{
+  "name": "la-rosca-de-fermin",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "unico": "tsc --noEmit && vite build --mode unico --outDir dist-unico && node unir.mjs",
+    "probar-reglas": "node prueba-reglas.mjs"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@fontsource/fredoka": "^6.0.1",
+    "phaser": "^4.3.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

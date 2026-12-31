@@ -1,0 +1,5 @@
+node_modules
+dist
+la-rosca*.html
+dist-unico
+.DS_Store

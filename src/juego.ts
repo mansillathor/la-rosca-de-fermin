@@ -1,0 +1,464 @@
+import Phaser from 'phaser';
+import { activarAudio, alternarSonido, sfx } from './audio';
+import { RES } from './alta';
+import { centro, Churro } from './churro';
+import { ANCHO, CENTRO, DESLIZ, FUENTE, PEROL, REGLAS, SALIDA } from './config';
+import { ponerDibujos } from './dibujos';
+import { musica } from './music';
+import { anotar, mejor, ponerNombre, tabla, ultimoNombre } from './records';
+import { Partida, tramo, type Casilla, type Contra, type Dir, type Suceso } from './reglas';
+import { encajar, T } from './textos';
+
+const TECLAS: Record<string, Dir> = { ArrowUp: 'arriba', KeyW: 'arriba', ArrowDown: 'abajo', KeyS: 'abajo', ArrowLeft: 'izq', KeyA: 'izq', ArrowRight: 'der', KeyD: 'der' };
+const APUNTA: Record<Dir, number> = { arriba: 0, der: 90, abajo: 180, izq: -90 }; // ángulo de la espumadera
+const tactil = () => window.matchMedia('(pointer: coarse)').matches;
+const RUEDAS = [160, 270, 380], RUEDA_Y = 560; // las tres letras del nombre
+const vibrar = (ms: number | number[]) => { try { navigator.vibrate?.(ms); } catch { /* no disponible */ } };
+const FERMIN = 1.35; // tamaño del churrero
+type Texto = Phaser.GameObjects.Text;
+
+export class Juego extends Phaser.Scene {
+  estado: 'portada' | 'jugando' | 'pausa' | 'fin' | 'nombre' | 'tabla' = 'portada';
+  partida = new Partida();
+  private churro!: Churro;
+  private masas: Phaser.GameObjects.Image[] = [];
+  private taza!: Phaser.GameObjects.Image;
+  private aro!: Phaser.GameObjects.Graphics;
+  private premio!: Texto;
+  private mosca!: Phaser.GameObjects.Image;
+  private cuchara!: Phaser.GameObjects.Image;
+  private carril!: Phaser.GameObjects.Graphics;
+  private recado = { t: '', queda: 0 }; // aviso que ocupa un momento la barra de abajo
+  private mano!: Phaser.GameObjects.Image;
+  private fermin!: Phaser.GameObjects.Image;
+  private manivela!: Phaser.GameObjects.Image;
+  private migas!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private salpica!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private fritura!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private reflejos: Phaser.GameObjects.Image[] = [];
+  private hastaFritura = 0;
+  private puntos!: Texto; private record!: Texto; private largo!: Texto; private barra!: Texto;
+  private btnSonido!: Phaser.GameObjects.Image;
+  private panel: Phaser.GameObjects.GameObject[] = [];
+  private acumulado = 0;
+  private espera = 0;   // respiro al empezar y al volver de la pausa
+  private reloj = 0;    // tiempo en la pantalla actual
+  private vueltas = 0;  // lo que le queda por girar a la manivela
+  private dedo: { id: number; x: number; y: number } | null = null;
+  private puesto = -1;  // sitio en la tabla de la última partida, -1 si no entra
+  private seguidas = 0; // masas desde la última taza, para la nota que sube
+  private letras = [0, 0, 0];
+  private activa = 0;
+  private ruedas: Texto[] = [];
+  private marco!: Phaser.GameObjects.Rectangle;
+  private btnRecords!: Phaser.GameObjects.Container;
+
+  constructor() { super('Juego'); }
+
+  create() {
+    this.cameras.main.setOrigin(0, 0).setZoom(RES);
+    ponerDibujos(this);
+    const texto = (x: number, y: number, tam: number, color: string) => this.add.text(x, y, '', { fontFamily: FUENTE, fontSize: `${tam}px`, color, align: 'center', lineSpacing: 12 }).setDepth(20);
+    this.add.image(0, 0, 'escena').setOrigin(0);
+    this.add.image(0, 0, 'perol').setOrigin(0).setDepth(1);
+
+    // Fermín, su mano y la churrera (tapa la cola del churro al salir)
+    const x = centro({ x: SALIDA, y: 0 }).x;
+    this.fermin = this.add.image(128, 402, 'fermin').setOrigin(0.5, 1).setScale(FERMIN).setDepth(0.5);
+    this.manivela = this.add.image(x + 46, 232, 'manivela').setScale(1.1).setDepth(13);
+    this.add.image(x, 238, 'churrera').setScale(1.1).setDepth(12);
+    this.mano = this.add.image(67, 349, 'mano').setScale(FERMIN).setOrigin(0.5, 0.87).setDepth(13);
+
+    // Aceite hirviendo: reflejos, borbotones por todo el perol y espuma junto al cobre
+    this.reflejos = Array.from({ length: 6 }, () => this.add.image(0, 0, 'reflejo').setDepth(1.2).setAlpha(0.7));
+    const zona = (radio: number) => ({ type: 'random' as const, source: { getRandomPoint: (v: Phaser.Types.Math.Vector2Like) => { const a = Math.random() * Math.PI * 2, q = Math.sqrt(Math.random()) * radio; v.x = Math.cos(a) * q; v.y = Math.sin(a) * q; } } });
+    const orilla = { type: 'random' as const, source: { getRandomPoint: (v: Phaser.Types.Math.Vector2Like) => { const a = Math.random() * Math.PI * 2, q = PEROL.aceite - 6 - Math.random() * 16; v.x = Math.cos(a) * q; v.y = Math.sin(a) * q; } } };
+    // Crecen, y al final se hinchan de golpe y revientan
+    const burbuja = (max: number, vida: number, alfa: number) => ({
+      lifespan: { min: vida * 0.6, max: vida }, scale: { onEmit: () => 0.1, onUpdate: (_p: unknown, _k: string, f: number) => max * (f < 0.85 ? 0.15 + f * 0.8 : 0.83 + (f - 0.85) * 3) },
+      alpha: { onEmit: () => 0, onUpdate: (_p: unknown, _k: string, f: number) => alfa * (f < 0.85 ? Math.min(1, f * 5) : (1 - f) / 0.15) },
+    });
+    this.add.particles(CENTRO.x, CENTRO.y, 'burbuja', { ...burbuja(0.6, 900, 0.85), emitZone: zona(PEROL.aceite - 22), frequency: 20 }).setDepth(2);
+    this.add.particles(CENTRO.x, CENTRO.y, 'burbuja', { ...burbuja(1.2, 1200, 0.8), emitZone: zona(PEROL.aceite - 34), frequency: 80 }).setDepth(2);
+    this.add.particles(CENTRO.x, CENTRO.y, 'burbuja', { ...burbuja(0.5, 800, 0.95), emitZone: orilla, frequency: 22 }).setDepth(2);
+    // Vapor que sube por detrás del perol
+    this.add.particles(CENTRO.x, CENTRO.y - 170, 'reflejo', { x: { min: -170, max: 170 }, speedY: { min: -60, max: -30 }, speedX: { min: -8, max: 8 }, lifespan: 3200, scale: { start: 0.35, end: 1.1 }, alpha: { start: 0.7, end: 0 }, tint: 0xffffff, frequency: 260 }).setDepth(0.4);
+    this.fritura = this.add.particles(0, 0, 'burbuja', { ...burbuja(0.5, 520, 1), emitting: false }).setDepth(4.5);
+    const chorro = (tint: number[], prof: number) => this.add.particles(0, 0, 'px', { speed: { min: 60, max: 260 }, lifespan: { min: 250, max: 600 }, scale: { start: 1.4, end: 0 }, gravityY: 300, tint, emitting: false }).setDepth(prof);
+    this.migas = chorro([0xfff3d6, 0xf0a344, 0xffffff], 14);
+    this.salpica = chorro([0x6b3416, 0x8a4a24, 0xb8703c], 14);
+
+    this.taza = this.add.image(0, 0, 'taza').setDepth(4).setVisible(false);
+    this.aro = this.add.graphics().setDepth(3);
+    this.premio = texto(0, 0, 15, '#d8321e').setOrigin(0.5).setDepth(15).setVisible(false);
+    this.mosca = this.add.image(0, 0, 'mosca').setDepth(9.6).setVisible(false);
+    this.cuchara = this.add.image(0, 0, 'cuchara').setDepth(9.8).setVisible(false);
+    this.carril = this.add.graphics().setDepth(2.5);
+    this.churro = new Churro(this);
+
+    this.puntos = texto(510, 14, 26, '#4a2418').setOrigin(1, 0);
+    this.record = texto(510, 58, 12, '#8a5436').setOrigin(1, 0);
+    this.largo = texto(510, 82, 12, '#8a5436').setOrigin(1, 0);
+    this.barra = texto(270, 914, 17, '#ffffff').setOrigin(0.5).setStroke('#b02c1a', 5);
+    for (const bx of [404, 482]) this.add.rectangle(bx, 150, 62, 50, 0xffd24a).setRounded(18).setDepth(19);
+    this.btnSonido = this.add.image(404, 150, 'sonido').setDepth(20);
+    this.add.image(482, 150, 'pausa').setDepth(20);
+
+    this.btnRecords = this.add.container(92, 150, [
+      this.add.rectangle(0, 0, 148, 50, 0xffd24a).setRounded(18),
+      this.add.text(0, 0, T('boton.records'), { fontFamily: FUENTE, fontSize: '15px', color: '#4a2418', strokeThickness: 0 }).setOrigin(0.5),
+    ]).setDepth(20);
+
+    this.entradas();
+    this.portada();
+  }
+
+  // ---------- Controles ----------
+  private entradas() {
+    this.input.addPointer(1);
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      activarAudio();
+      const en = (bx: number) => Math.abs(p.x - bx) < 38 && Math.abs(p.y - 150) < 32;
+      if (en(404)) { this.sonido(); return; }
+      if (en(482) && (this.estado === 'jugando' || this.estado === 'pausa')) { this.pausar(); return; }
+      if (this.btnRecords.visible && Math.abs(p.x - 92) < 82 && Math.abs(p.y - 150) < 33) { sfx.boton(); this.verTabla(); return; }
+      if (this.estado === 'nombre') { this.tocarNombre(p.x, p.y); return; }
+      if (this.estado !== 'jugando') this.seguir();
+      this.dedo = { id: p.id, x: p.x, y: p.y };
+    });
+    // Cada tramo deslizado cuenta como un giro, sin tener que levantar el dedo
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      const d = this.dedo;
+      if (!d || d.id !== p.id || !p.isDown || this.estado !== 'jugando') return;
+      const dx = p.x - d.x, dy = p.y - d.y, ax = Math.abs(dx), ay = Math.abs(dy);
+      if (Math.max(ax, ay) < DESLIZ || Math.max(ax, ay) < Math.min(ax, ay) * 1.2) return; // en diagonal, espera a que se decida
+      this.partida.girar(ax > ay ? (dx > 0 ? 'der' : 'izq') : dy > 0 ? 'abajo' : 'arriba');
+      d.x = p.x; d.y = p.y;
+    });
+    const soltar = (p: Phaser.Input.Pointer) => { if (this.dedo?.id === p.id) this.dedo = null; };
+    this.input.on('pointerup', soltar); this.input.on('pointerupoutside', soltar);
+
+    this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (this.estado === 'nombre') { this.teclaNombre(e); return; }
+      const dir = TECLAS[e.code];
+      if (dir || e.code === 'Space') e.preventDefault(); // que no se mueva la página
+      if (e.repeat) return;
+      activarAudio();
+      if (e.code === 'KeyM') this.sonido();
+      else if (e.code === 'KeyR') { if (this.btnRecords.visible) this.verTabla(); }
+      else if (e.code === 'KeyP' || e.code === 'Escape') { if (this.estado === 'jugando' || this.estado === 'pausa') this.pausar(); }
+      else if (dir && this.estado === 'jugando') this.partida.girar(dir);
+      else if (e.code === 'Enter' || e.code === 'Space') { if (this.estado !== 'jugando') this.seguir(); }
+    });
+    const ocultar = () => { if (document.hidden && this.estado === 'jugando') this.pausar(); };
+    document.addEventListener('visibilitychange', ocultar);
+  }
+
+  private sonido() { this.btnSonido.setTexture(alternarSonido() ? 'mudo' : 'sonido'); }
+
+  /** Enter, espacio o un toque fuera de la partida */
+  private seguir() {
+    if (this.estado === 'pausa') { this.pausar(); return; }
+    // Que no se salte el resultado sin querer
+    if ((this.estado === 'fin' && this.reloj < 0.9) || (this.estado === 'tabla' && this.reloj < 0.35)) return;
+    if (this.estado === 'fin' && this.puesto >= 0) { this.pedirNombre(); return; }
+    this.empezar();
+  }
+
+  private empezar() {
+    this.cerrarPanel();
+    this.partida = new Partida();
+    this.estado = 'jugando'; this.acumulado = 0; this.espera = 0.35; this.reloj = 0;
+    this.taza.setVisible(false); this.premio.setVisible(false); this.aro.clear(); this.recado.queda = 0;
+    this.vueltas = 360; this.seguidas = 0; this.puesto = -1;
+    sfx.empezar();
+    this.sonar();
+  }
+
+  private sonar() { musica.iniciar('partida', Math.min(132, 106 + this.partida.mojadas * 2)); }
+
+  private pausar() {
+    if (this.estado === 'jugando') {
+      this.estado = 'pausa'; this.dedo = null; musica.parar(false);
+      this.abrirPanel(556, 170);
+      this.linea(526, T('pausa.titulo'), 24, '#d8321e');
+      this.linea(581, T(`pausa.seguir.${this.modo}`), 14, '#4a2418');
+    } else { this.cerrarPanel(); this.estado = 'jugando'; this.espera = 0.6; this.sonar(); }
+  }
+
+  // ---------- Portada, pausa y final ----------
+  private get modo() { return tactil() ? 'movil' : 'teclado'; }
+  private abrirPanel(y: number, alto: number) {
+    this.cerrarPanel();
+    this.panel = [this.add.rectangle(ANCHO / 2, y, 452, alto, 0xfff6e8, 0.97).setRounded(28).setDepth(40)];
+  }
+  private linea(y: number, t: string, tam: number, color: string) {
+    const o = this.add.text(ANCHO / 2, y, t, { fontFamily: FUENTE, fontSize: `${tam}px`, color, align: 'center', lineSpacing: 14, strokeThickness: 0 }).setOrigin(0.5).setDepth(41);
+    this.panel.push(encajar(o, tam, 420));
+    return o;
+  }
+  private cerrarPanel() { for (const o of this.panel) { this.tweens.killTweensOf(o); o.destroy(); } this.panel = []; }
+  private latir(o: Texto) { this.tweens.add({ targets: o, alpha: 0.35, duration: 650, yoyo: true, repeat: -1 }); }
+
+  private portada() {
+    this.estado = 'portada';
+    this.abrirPanel(566, 500);
+    const a = this.add.image(270, 380, 'rotulo1').setDepth(42), b = this.add.image(270, 470, 'rotulo2').setDepth(43);
+    this.panel.push(a, b);
+    this.linea(580, T('portada.ayuda'), 14, '#4a2418');
+    this.linea(690, T(`portada.control.${this.modo}`), 13, '#8a5436');
+    this.latir(this.linea(762, T(`portada.empezar.${this.modo}`), 17, '#d8321e'));
+    musica.iniciar('portada', 126);
+  }
+
+  private acabar(contra: Contra) {
+    const p = this.partida;
+    this.estado = 'fin'; this.reloj = 0; this.dedo = null; this.recado.queda = 0;
+    this.puesto = anotar(p.puntos, p.masLargo);
+    musica.parar(); sfx.choque(); vibrar(140);
+    this.cameras.main.shake(220, 0.008);
+    this.time.delayedCall(450, () => {
+      if (this.estado !== 'fin') return;
+      const entra = this.puesto >= 0;
+      if (this.puesto === 0) sfx.record(); else sfx.fin();
+      this.abrirPanel(556, 390);
+      this.linea(411, T(`fin.${contra}`), 22, '#d8321e');
+      this.linea(476, T('fin.puntos', { n: p.puntos }), 28, '#4a2418');
+      this.linea(528, this.puesto === 0 ? T('fin.record') : entra ? T('fin.puesto', { n: this.puesto + 1 }) : T('fin.mejor', { n: mejor() }), 15, entra ? '#c04a00' : '#8a5436');
+      this.linea(601, T('fin.datos', { t: p.mojadas, l: p.masLargo }), 14, '#4a2418');
+      this.latir(this.linea(696, T(`fin.${entra ? 'nombre' : 'otra'}.${this.modo}`), 15, '#d8321e'));
+    });
+  }
+
+  // ---------- Récords ----------
+  private pedirNombre() {
+    this.estado = 'nombre'; this.reloj = 0; this.activa = 0;
+    this.letras = [...ultimoNombre()].map(l => l.charCodeAt(0) - 65);
+    this.abrirPanel(570, 470);
+    this.linea(385, T('nombre.titulo'), 22, '#d8321e');
+    this.linea(432, T('fin.puntos', { n: this.partida.puntos }), 15, '#8a5436');
+    this.marco = this.add.rectangle(RUEDAS[0], RUEDA_Y, 88, 78, 0xffd24a).setRounded(18).setDepth(40.5);
+    this.panel.push(this.marco);
+    this.ruedas = RUEDAS.map(x => {
+      for (const lado of [-1, 1]) this.panel.push(this.add.triangle(x, RUEDA_Y + lado * 64, 0, lado < 0 ? 22 : 0, 40, lado < 0 ? 22 : 0, 20, lado < 0 ? 0 : 22, 0xd8321e).setDepth(41));
+      return this.linea(RUEDA_Y, 'A', 40, '#4a2418').setX(x);
+    });
+    this.panel.push(this.add.rectangle(270, 708, 210, 58, 0xffd24a).setRounded(20).setDepth(40.5));
+    this.linea(708, T('nombre.guardar'), 18, '#4a2418');
+    this.linea(770, T(`nombre.ayuda.${this.modo}`), 11, '#8a5436');
+    this.pintarNombre();
+    musica.iniciar('portada', 126);
+  }
+  private pintarNombre() {
+    this.ruedas.forEach((o, i) => o.setText(String.fromCharCode(65 + this.letras[i])));
+    this.marco.x = RUEDAS[this.activa];
+  }
+  private rodar(paso: number) { this.letras[this.activa] = (this.letras[this.activa] + paso + 26) % 26; sfx.boton(); this.pintarNombre(); }
+  private tocarNombre(x: number, y: number) {
+    if (this.reloj < 0.35) return;
+    if (Math.abs(x - 270) < 115 && Math.abs(y - 708) < 36) { this.guardarNombre(); return; }
+    const i = RUEDAS.findIndex(r => Math.abs(r - x) < 54);
+    if (i < 0 || Math.abs(y - RUEDA_Y) > 100) return;
+    this.activa = i;
+    this.rodar(y < RUEDA_Y ? -1 : 1);
+  }
+  private teclaNombre(e: KeyboardEvent) {
+    if (e.code.startsWith('Arrow') || e.code === 'Space' || e.code === 'Backspace') e.preventDefault();
+    activarAudio();
+    if (/^[a-z]$/i.test(e.key) && !e.repeat) { this.letras[this.activa] = e.key.toUpperCase().charCodeAt(0) - 65; this.activa = Math.min(2, this.activa + 1); sfx.boton(); this.pintarNombre(); }
+    else if (e.code === 'ArrowUp') this.rodar(-1);
+    else if (e.code === 'ArrowDown') this.rodar(1);
+    else if (e.code === 'ArrowLeft' || e.code === 'Backspace') { this.activa = Math.max(0, this.activa - 1); this.pintarNombre(); }
+    else if (e.code === 'ArrowRight') { this.activa = Math.min(2, this.activa + 1); this.pintarNombre(); }
+    else if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !e.repeat && this.reloj > 0.35) this.guardarNombre();
+  }
+  private guardarNombre() {
+    ponerNombre(this.puesto, String.fromCharCode(...this.letras.map(l => 65 + l)));
+    sfx.taza();
+    this.verTabla();
+  }
+
+  private verTabla() {
+    this.estado = 'tabla'; this.reloj = 0;
+    this.abrirPanel(570, 470);
+    this.linea(385, T('tabla.titulo'), 24, '#d8321e');
+    const marcas = tabla();
+    for (const [x, t] of [[325, 'tabla.puntos'], [445, 'tabla.largo']] as const) this.linea(438, T(t), 11, '#8a5436').setOrigin(1, 0.5).setX(x);
+    for (let i = 0; i < 5; i++) {
+      const y = 478 + i * 46, m = marcas[i], mia = i === this.puesto;
+      if (mia) this.panel.push(this.add.rectangle(270, y, 410, 42, 0xffd24a).setRounded(14).setDepth(40.5));
+      const color = m ? '#4a2418' : '#b89a84';
+      this.linea(y, String(i + 1), 15, '#d8321e').setX(88);
+      this.linea(y, m?.nombre ?? '---', 18, color).setX(155);
+      this.linea(y, m ? String(m.puntos) : '-', 18, color).setOrigin(1, 0.5).setX(345);
+      this.linea(y, m?.largo ? String(m.largo) : '-', 15, color).setOrigin(1, 0.5).setX(440);
+    }
+    this.latir(this.linea(750, T(`tabla.jugar.${this.modo}`), 16, '#d8321e'));
+    musica.iniciar('portada', 126);
+  }
+
+  // ---------- Partida ----------
+  update(_t: number, ms: number) {
+    const dt = Math.min(ms, 50) / 1000, p = this.partida;
+    this.reloj += dt;
+    if (this.estado === 'jugando') {
+      if (this.espera > 0) this.espera -= dt;
+      else {
+        this.acumulado += dt;
+        this.atender(p.tiempo(dt, this.acumulado / p.paso));
+        if (!p.viva) { this.pintar(dt); return; }
+        // Si el siguiente paso es un choque, da un instante más para girar
+        if (this.acumulado >= p.paso + (p.peligro ? REGLAS.gracia : 0)) {
+          this.acumulado = Math.min(this.acumulado - p.paso, p.paso * 0.5);
+          if (p.peligro) this.acumulado = 0;
+          this.atender(p.avanzar());
+          if (!p.viva) this.acumulado = p.paso; // se queda donde ha chocado, tocando el borde
+        }
+      }
+    }
+    // Los récords no se tocan a media partida ni con un nombre pendiente
+    this.btnRecords.setVisible(this.estado === 'portada' || (this.estado === 'fin' && this.puesto < 0));
+    musica.animar(this.estado === 'jugando' && !!p.taza);
+    if (this.estado !== 'pausa') this.pintar(dt);
+  }
+
+  private atender(sucesos: Suceso[]) {
+    const p = this.partida;
+    for (const s of sucesos) {
+      const c = 'en' in s ? centro(s.en) : { x: 0, y: 0 };
+      if (s.tipo === 'masa') {
+        sfx.masa(this.seguidas++); vibrar(12);
+        this.migas.explode(10, c.x, c.y); this.flotar(c.x, c.y - 18, `+${s.puntos}`, 14, '#4a2418');
+        this.vueltas += 360;
+        this.tweens.add({ targets: this.fermin, scaleY: FERMIN * 0.95, duration: 70, yoyo: true });
+      } else if (s.tipo === 'taza') {
+        sfx.taza(); this.flotar(c.x + 18, c.y + 74, T('aviso.taza'), 13, '#d8321e');
+        this.taza.setScale(0.2); this.tweens.add({ targets: this.taza, scale: 1, duration: 320, ease: 'Back.easeOut' });
+      } else if (s.tipo === 'tazaFuera') this.flotar(c.x + 18, c.y + 18, T('aviso.fuera'), 13, '#8a5436');
+      else if (s.tipo === 'moscaViene') { sfx.mosca(); this.avisar(T('aviso.mosca')); const o = centro(p.mosca!); this.mosca.setPosition(o.x, o.y); }
+      else if (s.tipo === 'moscaFuera') this.espantada(c.x, c.y, s.puntos);
+      else if (s.tipo === 'mordisco') this.mordisco(c.x, c.y, s.quitadas);
+      else if (s.tipo === 'cucharaAvisa') { sfx.cuchara(); this.avisar(T('aviso.cuchara')); }
+      else if (s.tipo === 'mojar') this.mojar(s.en, s.puntos, s.quitadas);
+      else this.acabar(s.contra);
+    }
+  }
+
+  // El trozo mojado va saltando a la taza, de la cola a la punta
+  private mojar(en: Casilla, puntos: number, quitadas: Casilla[]) {
+    const c = centro(en), x = c.x + PEROL.casilla / 2, y = c.y + PEROL.casilla / 2;
+    this.seguidas = 0; sfx.mojar(quitadas.length); vibrar([30, 30, 60]); this.sonar();
+    this.salpica.explode(Math.min(60, 16 + quitadas.length * 3), x, y - 10);
+    const queda = this.add.image(x, y, 'taza').setDepth(16);
+    const dura = Math.min(700, quitadas.length * 45);
+    quitadas.forEach((q, i) => {
+      const o = centro(q), d = this.add.image(o.x, o.y, 'choco').setScale(1.4).setDepth(17);
+      this.tweens.add({ targets: d, x, y: y - 14, scale: 0.4, delay: (i / quitadas.length) * dura, duration: 260, ease: 'Quad.easeIn', onComplete: () => d.destroy() });
+    });
+    this.tweens.add({ targets: queda, scale: 1.18, duration: 120, yoyo: true, repeat: 2 });
+    this.tweens.add({ targets: queda, alpha: 0, delay: dura + 350, duration: 250, onComplete: () => queda.destroy() });
+    this.flotar(x, y - 48, `+${puntos}`, 26, '#d8321e');
+  }
+
+  private avisar(t: string) { this.recado = { t, queda: 2.6 }; }
+
+  // La mosca sale volando: con o sin un trozo de churro
+  private huye(x: number, y: number, carga: boolean) {
+    const m = this.add.image(x, y, 'mosca').setDepth(18), lado = x < ANCHO / 2 ? -60 : ANCHO + 60;
+    m.setRotation(Math.atan2(-160, lado - x) + Math.PI / 2);
+    const cosas: Phaser.GameObjects.Image[] = [m];
+    if (carga) cosas.push(this.add.image(x, y + 16, 'cola').setScale(0.8).setDepth(17));
+    this.tweens.add({ targets: cosas, x: lado, y: '-=160', duration: 650, ease: 'Quad.easeIn', onComplete: () => cosas.forEach(o => o.destroy()) });
+  }
+  private espantada(x: number, y: number, puntos: number) {
+    this.huye(x, y, false);
+    if (!puntos) return;
+    sfx.espantar(); vibrar(15);
+    this.flotar(x, y - 18, `+${puntos}`, 16, '#1f7a4d');
+  }
+  private mordisco(x: number, y: number, quitadas: Casilla[]) {
+    this.huye(x, y, true); sfx.mordisco(); vibrar(60);
+    for (const q of quitadas) { const o = centro(q); this.migas.explode(5, o.x, o.y); }
+    this.flotar(x, y - 18, T('aviso.mordisco'), 14, '#d8321e');
+  }
+
+  // Reflejos que se mueven despacio y burbujitas alrededor del churro, que se está friendo
+  private hervir(dt: number, t: number) {
+    this.reflejos.forEach((o, i) => {
+      const a = i * 2.4 + t * (i % 2 ? 0.11 : -0.09), q = 60 + (i * 41) % 95;
+      o.setPosition(CENTRO.x + Math.cos(a) * q, CENTRO.y + Math.sin(a) * q).setScale(1 + Math.sin(t * 1.3 + i) * 0.18, 0.7 + Math.cos(t * 1.1 + i) * 0.15);
+    });
+    if ((this.hastaFritura -= dt) > 0) return;
+    this.hastaFritura = 0.05;
+    const q = Phaser.Utils.Array.GetRandom(this.partida.churro);
+    if (q.y < 0) return;
+    const c = centro(q), a = Math.random() * Math.PI * 2;
+    this.fritura.emitParticleAt(c.x + Math.cos(a) * 17, c.y + Math.sin(a) * 17);
+  }
+
+  /** El carril parpadea mientras avisa, con una flecha en el lado por el que entra */
+  private pintarCuchara(t: number) {
+    const c = this.partida.cuchara, C = PEROL.casilla, g = this.carril.clear();
+    this.cuchara.setVisible(!!c && c.aviso <= 0);
+    if (!c) return;
+    const [desde, hasta] = tramo(c.fila, c.n), largo = (hasta - desde + 1) * C;
+    const x0 = PEROL.x + (c.fila ? desde : c.n) * C, y0 = PEROL.y + (c.fila ? c.n : desde) * C;
+    const avisa = c.aviso > 0, alfa = avisa ? 0.3 + 0.18 * Math.sin(t * 16) : 0.16;
+    g.fillStyle(0xe8432e, alfa).fillRoundedRect(x0, y0, c.fila ? largo : C, c.fila ? C : largo, 12);
+    // Todo se calcula a lo largo del carril y luego se coloca en fila o columna
+    const pto = (a: number, b: number) => { const q = c.sentido > 0 ? a : largo - a; return c.fila ? { x: x0 + q, y: y0 + C / 2 + b } : { x: x0 + C / 2 + b, y: y0 + q }; };
+    if (avisa) for (let k = 0; k < 3; k++) {
+      const a = 12 + k * 20 + ((t * 40) % 20), [p1, p2, p3] = [pto(a, -9), pto(a + 12, 0), pto(a, 9)];
+      g.fillStyle(0xd8321e, 0.9).fillTriangle(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+    }
+    const p = pto((c.pos - REGLAS.cucharaLargo / 2) * C, 0);
+    this.cuchara.setPosition(p.x, p.y).setAngle(c.fila ? (c.sentido > 0 ? 0 : 180) : c.sentido > 0 ? 90 : -90);
+  }
+
+  private flotar(x: number, y: number, t: string, tam: number, color: string) {
+    const o = this.add.text(x, y, t, { fontFamily: FUENTE, fontSize: `${tam}px`, color, strokeThickness: 6 }).setOrigin(0.5).setDepth(31);
+    o.x = Phaser.Math.Clamp(x, o.width / 2 + 10, ANCHO - o.width / 2 - 10);
+    this.tweens.add({ targets: o, y: y - 40, alpha: 0, delay: 250, duration: 650, onComplete: () => o.destroy() });
+  }
+
+  private pintar(dt: number) {
+    const p = this.partida, t = this.time.now / 1000;
+    this.churro.pintar(p.churro, p.rastro, this.estado === 'portada' ? 1 : Math.min(1, this.acumulado / p.paso), dt);
+    for (let i = 0; i < Math.max(p.masas.length, this.masas.length); i++) {
+      const o = this.masas[i] ??= this.add.image(0, 0, 'masa').setDepth(4), m = p.masas[i];
+      o.setVisible(!!m);
+      if (m) { const c = centro(m); const punta = p.churro[0], enLinea = this.estado === 'jugando' && (punta.x === m.x || punta.y === m.y);
+        // Crece cuando la tienes en línea: es el momento de girar
+        o.setPosition(c.x, c.y).setScale((enLinea ? 1.12 : 0.9) + Math.sin(t * 4 + i * 2) * 0.05); }
+    }
+    // Taza con su cuenta atrás y lo que pagaría ahora
+    this.aro.clear();
+    this.taza.setVisible(!!p.taza); this.premio.setVisible(!!p.taza);
+    if (p.taza) {
+      const c = centro(p.taza), x = c.x + PEROL.casilla / 2, y = c.y + PEROL.casilla / 2, q = p.taza.queda / REGLAS.tazaDura, urge = p.taza.queda < 4;
+      this.taza.setPosition(x + (urge ? Math.sin(t * 40) * 1.5 : 0) + 3, y);
+      this.aro.fillStyle(0xfff6e8, 0.75).fillCircle(x, y, 38).lineStyle(6, urge ? 0xe8432e : 0x3db873).beginPath().arc(x, y, 38, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, q)).strokePath();
+      this.premio.setText(`+${p.premio}`).setPosition(Phaser.Math.Clamp(x, 60, ANCHO - 60), y > 410 ? y - 50 : y + 52);
+    }
+    const m = p.mosca;
+    this.mosca.setVisible(!!m);
+    if (m) {
+      const o = centro(m), k = Math.min(1, dt * 14), x = this.mosca.x + (o.x - this.mosca.x) * k, y = this.mosca.y + (o.y - this.mosca.y) * k;
+      if (!m.posada) this.mosca.setRotation(Math.atan2(y - this.mosca.y, x - this.mosca.x) + Math.PI / 2 + Math.sin(t * 9) * 0.25);
+      this.mosca.setPosition(x, y).setScale((m.posada ? 0.95 : 1.1) * (1 + Math.sin(t * 60) * 0.06), m.posada ? 0.95 : 1.1);
+    }
+    this.pintarCuchara(t);
+    // Fermín señala hacia donde va el churro y le da a la manivela con cada masa
+    const meta = Phaser.Math.DegToRad(APUNTA[this.estado === 'portada' ? 'arriba' : p.dir]);
+    this.mano.setRotation(Phaser.Math.Angle.RotateTo(this.mano.rotation, meta, dt * 14));
+    if (this.vueltas > 0) { const g = Math.min(this.vueltas, dt * 900); this.vueltas -= g; this.manivela.angle += g; }
+
+    encajar(this.puntos.setText(String(p.puntos)), 26, 180);
+    this.record.setText(T('marcador.record', { n: Math.max(mejor(), p.puntos) }));
+    this.largo.setText(T('marcador.largo', { n: p.largo }));
+    if (this.recado.queda > 0) this.recado.queda -= dt;
+    this.barra.setText(this.recado.queda > 0 ? this.recado.t : p.taza ? T('barra.premio', { n: p.premio }) : p.paraTaza === 1 ? T('barra.falta_una') : T('barra.falta', { n: p.paraTaza }));
+    this.hervir(dt, t);
+  }
+}
