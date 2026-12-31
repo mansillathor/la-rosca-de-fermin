@@ -35,6 +35,7 @@ export class Juego extends Phaser.Scene {
   private recado = { t: '', queda: 0 }; // aviso que ocupa un momento la barra de abajo
   private mano!: Phaser.GameObjects.Image;
   private fermin!: Phaser.GameObjects.Image;
+  private llamas: { fuera: Phaser.GameObjects.Image; dentro: Phaser.GameObjects.Image; alto: number; fase: number }[] = [];
   private manivela!: Phaser.GameObjects.Image;
   private migas!: Phaser.GameObjects.Particles.ParticleEmitter;
   private salpica!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -82,6 +83,15 @@ export class Juego extends Phaser.Scene {
 
     // Fermín, su mano y la churrera (tapa la cola del churro al salir)
     const x = centro({ x: SALIDA, y: 0 }).x;
+    // Fuego: detrás del perol, con chispas que suben por los lados
+    this.llamas = Array.from({ length: 13 }, (_, i) => ({
+      fuera: this.add.image(6 + i * 44, 858, 'llama').setOrigin(0.5, 0.957).setDepth(0.7 + (i % 2) * 0.05),
+      dentro: this.add.image(6 + i * 44, 858, 'llamaDentro').setOrigin(0.5, 0.917).setDepth(0.8),
+      alto: i % 2 ? 0.95 : 1.25, fase: i * 1.9,
+    }));
+    this.add.particles(0, 0, 'px', { x: { min: 0, max: ANCHO }, y: { min: 800, max: 845 }, speedY: { min: -150, max: -70 }, speedX: { min: -22, max: 22 }, lifespan: { min: 500, max: 1100 }, scale: { start: 0.9, end: 0 }, tint: [0xffd24a, 0xff8a1e, 0xe8432e], frequency: 70 }).setDepth(0.85);
+    this.add.rectangle(ANCHO / 2, 862, ANCHO, 12, 0xfff3e0).setDepth(0.9); // el borde del mostrador tapa el pie de las llamas
+
     this.fermin = this.add.image(128, 402, 'fermin').setOrigin(0.5, 1).setScale(FERMIN).setDepth(0.5);
     this.manivela = this.add.image(x + 46, 232, 'manivela').setScale(1.1).setDepth(13);
     this.add.image(x, 238, 'churrera').setScale(1.1).setDepth(12);
@@ -599,7 +609,18 @@ export class Juego extends Phaser.Scene {
     if (this.recado.queda > 0) this.recado.queda -= dt;
     this.barra.setText(this.recado.queda > 0 ? this.recado.t : p.taza ? T('barra.premio', { n: p.premio }) : p.paraTaza === 1 ? T('barra.falta_una') : T('barra.falta', { n: p.paraTaza }));
     this.pintarFicha();
-    this.hervir(dt, t);
+    this.hervir(dt, t); this.arder(t);
+  }
+
+  /** Cada llama crece, se encoge y se ladea a su aire; al remover se aviva */
+  private arder(t: number) {
+    const viva = this.removiendo < REMOVER.mano ? 1.25 : 1;
+    for (const l of this.llamas) {
+      const f = l.fase, sube = 1 + Math.sin(t * 7.3 + f) * 0.13 + Math.sin(t * 12.7 + f * 2.3) * 0.09 + Math.sin(t * 3.1 + f * 0.7) * 0.08;
+      const lado = Math.sin(t * 4.7 + f * 1.4) * 0.1 + Math.sin(t * 9.1 + f) * 0.04;
+      l.fuera.setScale(1.05 - (sube - 1) * 0.35, l.alto * sube * viva).setRotation(lado);
+      l.dentro.setScale(1 - (sube - 1) * 0.3, l.alto * (1 + Math.sin(t * 10.3 + f * 1.7) * 0.2) * viva).setRotation(lado * 1.4);
+    }
   }
 
   /** La mano señala el rumbo; al remover, mete la espumadera y da dos vueltas por debajo del churro, sin taparlo */

@@ -43,11 +43,10 @@ const escena = (() => {
   return f + r(0, 856, 540, 12, 0, '#fff3e0') + r(0, 868, 540, 4, 0, '#b02c1a', .5);
 })();
 
-// Perol redondo visto desde arriba, con el fuego asomando por debajo. Va delante de Fermín
+// Perol redondo visto desde arriba, con el fuego (que mueve el juego) asomando por debajo. Va delante de Fermín
 const perol = (() => {
   const { x, y } = CENTRO, R = PEROL.aceite;
   let f = `<defs><radialGradient id="o"><stop offset="0" stop-color="#ffe493"/><stop offset=".7" stop-color="#ffd672"/><stop offset=".93" stop-color="#f7bd4c"/><stop offset="1" stop-color="#e59f34"/></radialGradient></defs>`;
-  for (let k = 0; k < 9; k++) { const a = 118 + k * 38, al = k % 2 ? 46 : 60; f += p(`M${a - 24} 858 Q${a - 26} ${858 - al * .6} ${a} ${800 - al * .1} Q${a + 26} ${858 - al * .6} ${a + 24} 858Z`, '#ff8a1e') + p(`M${a - 12} 858 Q${a - 13} 842 ${a} 830 Q${a + 13} 842 ${a + 12} 858Z`, '#ffd24a'); }
   // Asas en diagonal, para que quepan
   for (const a of [-1, 1]) f += `<g transform="rotate(${a * 47} ${x} ${y})">` + l(`M${x - 44} ${y + R + 6} Q${x - 40} ${y + R + 42} ${x} ${y + R + 42} Q${x + 40} ${y + R + 42} ${x + 44} ${y + R + 6}`, '#7a3a1c', 15) + '</g>';
   f += e(x, y + 7, R + 14, R + 14, '#a84e1a') + e(x, y, R + 14, R + 14, '#d9772e') + e(x, y, R + 9, R + 9, '#f2a45e') + e(x, y, R + 4, R + 4, '#b85a20') + e(x, y, R, R, 'url(#o)');
@@ -56,10 +55,15 @@ const perol = (() => {
   return f;
 })();
 
+// Llamas sueltas, con la base en y = 0: el juego las mueve
+const llama = p('M-29 4 C-34 -26 -20 -40 -12 -58 Q-6 -74 2 -84 Q4 -66 14 -52 C28 -34 34 -22 29 4Z', '#ff8a1e');
+const llamaDentro = p('M-15 4 C-18 -14 -8 -22 -3 -40 Q4 -26 10 -18 Q18 -8 15 4Z', '#ffd24a');
+
 /** Qué trozo del plano se ve (x, y, ancho, alto) y a qué escala se pinta */
 const PIEZAS: Record<string, [string, number, number, number, number, number]> = {
   fermin: [cuerpo, -72, -108, 144, 236, .62], mano: [mano, -33, -133, 66, 153, .56], churrera: [churrera, -44, -12, 88, 138, 1], manivela: [manivela, -20, -40, 40, 80, 1],
   masa: [masa, -18, -18, 36, 38, 1], taza: [taza, -40, -34, 94, 78, .92], punta: [punta, -21, -21, 42, 42, .92], cola: [cola, -21, -21, 42, 42, .84], mosca: [mosca, -24, -18, 48, 40, 1], cuchara: [cuchara, -6, -2, 134, 38, .95],
+  llama: [llama, -36, -88, 72, 92, 1], llamaDentro: [llamaDentro, -20, -44, 40, 48, 1],
   pausa: [jarraPausa, -20, -20, 40, 40, 1], sonido: [altavoz(true), -20, -20, 40, 40, 1], mudo: [altavoz(false), -20, -20, 40, 40, 1],
 };
 
