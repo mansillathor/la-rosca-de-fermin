@@ -14,6 +14,7 @@ Requisito: Node.js 22 o superior.
 - `src/juego.ts`: controles, pantallas y marcador
 - `src/churro.ts`: dibujo del churro
 - `src/dibujos.ts`, `src/svg.ts`: dibujos vectoriales
+- `src/salir.ts`: a dónde lleva «Salir del juego»
 - `src/records.ts`: tabla de récords (solo en el navegador de cada jugador)
 - `src/textos-originales.txt`: textos
 - `src/audio.ts`, `src/music.ts`: sonido y música generados por código

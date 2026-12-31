@@ -7,6 +7,7 @@ import { ponerDibujos } from './dibujos';
 import { musica } from './music';
 import { anotar, mejor, ponerNombre, tabla, ultimoNombre } from './records';
 import { Partida, tramo, type Casilla, type Contra, type Dir, type Suceso } from './reglas';
+import { salirDelJuego } from './salir';
 import { encajar, T } from './textos';
 
 const TECLAS: Record<string, Dir> = { ArrowUp: 'arriba', KeyW: 'arriba', ArrowDown: 'abajo', KeyS: 'abajo', ArrowLeft: 'izq', KeyA: 'izq', ArrowRight: 'der', KeyD: 'der' };
@@ -18,7 +19,7 @@ const FERMIN = 1.35; // tamaño del churrero
 type Texto = Phaser.GameObjects.Text;
 
 export class Juego extends Phaser.Scene {
-  estado: 'portada' | 'jugando' | 'pausa' | 'fin' | 'nombre' | 'tabla' = 'portada';
+  estado: 'portada' | 'jugando' | 'pausa' | 'fin' | 'nombre' | 'tabla' | 'menu' = 'portada';
   partida = new Partida();
   private churro!: Churro;
   private masas: Phaser.GameObjects.Image[] = [];
@@ -51,6 +52,11 @@ export class Juego extends Phaser.Scene {
   private activa = 0;
   private ruedas: Texto[] = [];
   private marco!: Phaser.GameObjects.Rectangle;
+  private btnMenu!: Phaser.GameObjects.Container;
+  private opciones: { y: number; caja: Phaser.GameObjects.Rectangle; hacer: () => void }[] = [];
+  private elegida = 0;
+  private enPartida = false; // el menú se ha abierto a media partida
+  private alInicio = false;  // después de la tabla, volver a la portada
   private btnRecords!: Phaser.GameObjects.Container;
 
   constructor() { super('Juego'); }
@@ -109,6 +115,11 @@ export class Juego extends Phaser.Scene {
       this.add.text(0, 0, T('boton.records'), { fontFamily: FUENTE, fontSize: '15px', color: '#4a2418', strokeThickness: 0 }).setOrigin(0.5),
     ]).setDepth(20);
 
+    this.btnMenu = this.add.container(70, 48, [
+      this.add.rectangle(0, 0, 104, 50, 0xffd24a).setRounded(18),
+      this.add.text(0, 0, T('boton.menu'), { fontFamily: FUENTE, fontSize: '15px', color: '#4a2418', strokeThickness: 0 }).setOrigin(0.5),
+    ]).setDepth(20);
+
     this.entradas();
     this.portada();
   }
@@ -120,6 +131,8 @@ export class Juego extends Phaser.Scene {
       activarAudio();
       const en = (bx: number) => Math.abs(p.x - bx) < 38 && Math.abs(p.y - 150) < 32;
       if (en(404)) { this.sonido(); return; }
+      if (this.btnMenu.visible && Math.abs(p.x - 70) < 60 && Math.abs(p.y - 48) < 33) { this.abrirMenu(); return; }
+      if (this.estado === 'menu') { this.opciones.find(o => Math.abs(p.x - 270) < 180 && Math.abs(p.y - o.y) < 33)?.hacer(); return; }
       if (en(482) && (this.estado === 'jugando' || this.estado === 'pausa')) { this.pausar(); return; }
       if (this.btnRecords.visible && Math.abs(p.x - 92) < 82 && Math.abs(p.y - 150) < 33) { sfx.boton(); this.verTabla(); return; }
       if (this.estado === 'nombre') { this.tocarNombre(p.x, p.y); return; }
@@ -141,13 +154,15 @@ export class Juego extends Phaser.Scene {
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (this.estado === 'nombre') { this.teclaNombre(e); return; }
+      if (this.estado === 'menu') { this.teclaMenu(e); return; }
       const dir = TECLAS[e.code];
       if (dir || e.code === 'Space') e.preventDefault(); // que no se mueva la página
       if (e.repeat) return;
       activarAudio();
       if (e.code === 'KeyM') this.sonido();
       else if (e.code === 'KeyR') { if (this.btnRecords.visible) this.verTabla(); }
-      else if (e.code === 'KeyP' || e.code === 'Escape') { if (this.estado === 'jugando' || this.estado === 'pausa') this.pausar(); }
+      else if (e.code === 'Escape') this.abrirMenu();
+      else if (e.code === 'KeyP') { if (this.estado === 'jugando' || this.estado === 'pausa') this.pausar(); }
       else if (dir && this.estado === 'jugando') this.partida.girar(dir);
       else if (e.code === 'Enter' || e.code === 'Space') { if (this.estado !== 'jugando') this.seguir(); }
     });
@@ -163,6 +178,7 @@ export class Juego extends Phaser.Scene {
     // Que no se salte el resultado sin querer
     if ((this.estado === 'fin' && this.reloj < 0.9) || (this.estado === 'tabla' && this.reloj < 0.35)) return;
     if (this.estado === 'fin' && this.puesto >= 0) { this.pedirNombre(); return; }
+    if (this.estado === 'tabla' && this.alInicio) { this.portada(); return; }
     this.empezar();
   }
 
@@ -171,7 +187,7 @@ export class Juego extends Phaser.Scene {
     this.partida = new Partida();
     this.estado = 'jugando'; this.acumulado = 0; this.espera = 0.35; this.reloj = 0;
     this.taza.setVisible(false); this.premio.setVisible(false); this.aro.clear(); this.recado.queda = 0;
-    this.vueltas = 360; this.seguidas = 0; this.puesto = -1;
+    this.vueltas = 360; this.seguidas = 0; this.puesto = -1; this.alInicio = false;
     sfx.empezar();
     this.sonar();
   }
@@ -198,11 +214,11 @@ export class Juego extends Phaser.Scene {
     this.panel.push(encajar(o, tam, 420));
     return o;
   }
-  private cerrarPanel() { for (const o of this.panel) { this.tweens.killTweensOf(o); o.destroy(); } this.panel = []; }
+  private cerrarPanel() { for (const o of this.panel) { this.tweens.killTweensOf(o); o.destroy(); } this.panel = []; this.opciones = []; }
   private latir(o: Texto) { this.tweens.add({ targets: o, alpha: 0.35, duration: 650, yoyo: true, repeat: -1 }); }
 
   private portada() {
-    this.estado = 'portada';
+    this.estado = 'portada'; this.partida = new Partida(); this.puesto = -1; this.alInicio = false; this.recado.queda = 0;
     this.abrirPanel(566, 500);
     const a = this.add.image(270, 380, 'rotulo1').setDepth(42), b = this.add.image(270, 470, 'rotulo2').setDepth(43);
     this.panel.push(a, b);
@@ -210,6 +226,52 @@ export class Juego extends Phaser.Scene {
     this.linea(690, T(`portada.control.${this.modo}`), 13, '#8a5436');
     this.latir(this.linea(762, T(`portada.empezar.${this.modo}`), 17, '#d8321e'));
     musica.iniciar('portada', 126);
+  }
+
+  // ---------- Menú ----------
+  private abrirMenu() {
+    if (this.estado === 'nombre' || this.estado === 'menu') return;
+    const portada = this.estado === 'portada';
+    this.enPartida = this.estado === 'jugando' || this.estado === 'pausa';
+    if (this.enPartida) musica.parar(false);
+    this.estado = 'menu'; this.dedo = null; this.elegida = 0;
+    sfx.boton();
+    const lista: [string, () => void][] = [];
+    if (this.enPartida) lista.push(['menu.seguir', () => this.pausar()]);
+    lista.push(portada ? ['menu.jugar', () => this.empezar()] : ['menu.reiniciar', () => { this.guardarMarca(); this.empezar(); }]);
+    if (!portada) lista.push(['menu.inicio', () => this.irAlInicio()]);
+    lista.push(['menu.salir', () => { this.guardarMarca(); salirDelJuego(); }]);
+    const alto = 130 + lista.length * 74, arriba = 556 - alto / 2;
+    this.abrirPanel(556, alto);
+    this.linea(arriba + 52, T('menu.titulo'), 24, '#d8321e');
+    this.opciones = lista.map(([t, hacer], i) => {
+      const y = arriba + 128 + i * 74, caja = this.add.rectangle(270, y, 340, 60, 0xffd24a).setRounded(20).setDepth(40.5);
+      this.panel.push(caja);
+      this.linea(y, T(t), 17, '#4a2418');
+      return { y, caja, hacer };
+    });
+    this.marcarOpcion();
+  }
+  private marcarOpcion() { this.opciones.forEach((o, i) => o.caja.setStrokeStyle(i === this.elegida && !tactil() ? 5 : 0, 0xd8321e)); }
+  private teclaMenu(e: KeyboardEvent) {
+    if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+    if (e.repeat) return;
+    const dir = TECLAS[e.code], n = this.opciones.length;
+    if (dir === 'arriba' || dir === 'abajo') { this.elegida = (this.elegida + (dir === 'abajo' ? 1 : n - 1)) % n; sfx.boton(); this.marcarOpcion(); }
+    else if (['Enter', 'NumpadEnter', 'Space', 'KeyG'].includes(e.code)) this.opciones[this.elegida].hacer();
+    else if ((e.code === 'Escape' || e.code === 'KeyP') && this.enPartida) this.pausar();
+    else if (e.code === 'KeyM') this.sonido();
+  }
+  /** Al dejar una partida a medias, sus puntos también cuentan para la tabla */
+  private guardarMarca() {
+    if (!this.enPartida) return;
+    this.enPartida = false;
+    this.puesto = anotar(this.partida.puntos, this.partida.masLargo);
+  }
+  private irAlInicio() {
+    const aMedias = this.enPartida;
+    this.guardarMarca();
+    if (aMedias && this.puesto >= 0) { this.alInicio = true; this.pedirNombre(); } else this.portada();
   }
 
   private acabar(contra: Contra) {
@@ -294,7 +356,7 @@ export class Juego extends Phaser.Scene {
       this.linea(y, m ? String(m.puntos) : '-', 18, color).setOrigin(1, 0.5).setX(345);
       this.linea(y, m?.largo ? String(m.largo) : '-', 15, color).setOrigin(1, 0.5).setX(440);
     }
-    this.latir(this.linea(750, T(`tabla.jugar.${this.modo}`), 16, '#d8321e'));
+    this.latir(this.linea(750, T(`tabla.${this.alInicio ? 'inicio' : 'jugar'}.${this.modo}`), 16, '#d8321e'));
     musica.iniciar('portada', 126);
   }
 
@@ -320,7 +382,8 @@ export class Juego extends Phaser.Scene {
     // Los récords no se tocan a media partida ni con un nombre pendiente
     this.btnRecords.setVisible(this.estado === 'portada' || (this.estado === 'fin' && this.puesto < 0));
     musica.animar(this.estado === 'jugando' && !!p.taza);
-    if (this.estado !== 'pausa') this.pintar(dt);
+    this.btnMenu.setVisible(this.estado !== 'menu' && this.estado !== 'nombre');
+    if (this.estado !== 'pausa' && this.estado !== 'menu') this.pintar(dt);
   }
 
   private atender(sucesos: Suceso[]) {
