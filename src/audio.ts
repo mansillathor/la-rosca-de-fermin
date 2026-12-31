@@ -31,9 +31,12 @@ export function activarAudio() {
       efectos = ctx.createGain(); envio.gain.value = 0.16;
       efectos.connect(salida); efectos.connect(envio).connect(sala).connect(salida);
     }
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    if (ctx.state !== 'running') void ctx.resume().catch(() => {}); // también tras una llamada o un aviso del iPhone
   } catch { ctx = null; }
 }
+
+// En el móvil solo vale levantar el dedo: al ponerlo, el navegador aún no deja sonar
+for (const suceso of ['touchend', 'pointerup', 'mousedown', 'click', 'keydown']) window.addEventListener(suceso, () => { if (ctx?.state !== 'running') activarAudio(); }, true);
 
 export function alternarSonido(): boolean {
   mudo = !mudo;
