@@ -42,6 +42,8 @@ export class Partida {
   puntos = 0; cogidas = 0; mojadas = 0; masLargo = 3; viva = true;
   mosca: Mosca | null = null;
   cuchara: Cuchara | null = null;
+  /** Segundos que faltan para poder remover otra vez */
+  hastaRemover = 0;
   private hastaMosca = 1;
   private hastaCuchara = 1;
   private giros: Dir[] = [];
@@ -114,6 +116,7 @@ export class Partida {
   tiempo(dt: number, f = 1): Suceso[] {
     if (!this.viva) return [];
     const r: Suceso[] = [];
+    this.hastaRemover = Math.max(0, this.hastaRemover - dt);
     if (this.taza && (this.taza.queda -= dt) <= 0) {
       r.push({ tipo: 'tazaFuera', en: { x: this.taza.x, y: this.taza.y } });
       this.taza = null; this.faltan = REGLAS.masasTrasFallo;
@@ -121,6 +124,38 @@ export class Partida {
     this.moverMosca(dt, r);
     this.moverCuchara(dt, f, r);
     return r;
+  }
+
+  get puedeRemover() { return this.viva && this.hastaRemover <= 0; }
+
+  /** Cambia de sitio todo menos el churro. Nada nuevo queda cerca de la punta, y mosca y cucharilla empiezan de cero */
+  remover(): boolean {
+    if (!this.puedeRemover) return false;
+    this.hastaRemover = REGLAS.remueveCada;
+    const lejos = REGLAS.remueveLejos, { masas, taza, mosca, cuchara } = this;
+    const otro = (a: Casilla, b: Casilla) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) >= 3; // que se note el cambio
+    this.masas = []; this.taza = null;
+    if (taza) this.taza = { ...(this.sitioTaza(lejos, q => otro(q, taza)) ?? this.sitioTaza(lejos) ?? { x: taza.x, y: taza.y }), queda: taza.queda };
+    for (const m of masas) {
+      const c = this.sitioMasa(lejos, q => otro(q, m)) ?? this.sitioMasa(3) ?? (this.ocupada(m) ? null : { ...m });
+      if (c) this.masas.push(c);
+    }
+    if (mosca) {
+      // Aunque estuviera posada, tiene que volver a volar hasta la cola
+      const c = this.elegir(PEROL.cols, PEROL.filas, q => enPerol(q) && !this.ocupada(q) && this.lejos(q, lejos) && otro(q, mosca));
+      if (c) this.mosca = { ...c, desde: c, t: 0, posada: false };
+    }
+    if (cuchara) {
+      const [a, b] = tramo(cuchara.fila, cuchara.n), punta = cuchara.fila ? this.churro[0].y : this.churro[0].x;
+      // Si ya está saliendo del perol, que se vaya; si no, avisa otra vez en un carril apartado
+      if (cuchara.pos <= b - a + 1) {
+        const rumbo = PASO[this.giros[0] ?? this.dir], va = cuchara.fila ? rumbo.y : rumbo.x;
+        const carril = (detras: boolean) => this.elegir((cuchara.fila ? PEROL.filas : PEROL.cols) - 1, 1, q => q.x > 0 && Math.abs(q.x - punta) >= REGLAS.remueveCarril && Math.abs(q.x - cuchara.n) >= 2 && !(detras && (q.x - punta) * va > 0));
+        const c = carril(true) ?? carril(false); // mejor uno que el churro no vaya a cruzar
+        if (c) this.cuchara = { ...cuchara, n: c.x, aviso: this.segun(REGLAS.cucharaAvisa), pos: 0 };
+      }
+    }
+    return true;
   }
 
   private espantar(puntos: number): Suceso {
@@ -179,9 +214,16 @@ export class Partida {
     for (let y = 0; y < filas; y++) for (let x = 0; x < cols; x++) if (vale({ x, y })) libres.push({ x, y });
     return libres.length ? libres[Math.floor(this.azar() * libres.length)] : null;
   }
+  private sitioMasa(lejos: number, vale: (c: Casilla) => boolean = () => true) {
+    return this.elegir(PEROL.cols, PEROL.filas, q => aCentro(q) <= PEROL.radioMasa && !this.ocupada(q) && this.lejos(q, lejos) && vale(q));
+  }
+  /** Sitio de 2x2 con sus cuatro casillas libres y apartadas de la punta */
+  private sitioTaza(lejos: number, vale: (c: Casilla) => boolean = () => true) {
+    return this.elegir(PEROL.cols - 1, PEROL.filas - 1, q => vale(q) && [0, 1].every(a => [0, 1].every(b => { const o = { x: q.x + a, y: q.y + b }; return enPerol(o) && !this.ocupada(o) && this.lejos(o, lejos); })));
+  }
   private reponer() {
     while (this.masas.length < REGLAS.masas) {
-      const c = this.elegir(PEROL.cols, PEROL.filas, q => aCentro(q) <= PEROL.radioMasa && !this.ocupada(q) && this.lejos(q, 3));
+      const c = this.sitioMasa(3);
       if (!c) return;
       this.masas.push(c);
     }

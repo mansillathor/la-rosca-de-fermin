@@ -33,8 +33,15 @@ export const REGLAS = {
   cucharaVa: [6, 9],  // casillas por segundo
   cucharaLargo: 3.4,  // casillas que mide
   masasAlMaximo: 50,  // masas con las que la dificultad llega a su tope
+  // Remover el perol (agitar el móvil o tecla H): todo menos el churro cambia de sitio
+  remueveCada: 8,     // segundos de espera entre una vez y otra
+  remueveLejos: 5,    // casillas libres que deja como mínimo alrededor de la punta
+  remueveCarril: 4,   // lo mismo, para el carril de la cucharilla
   gracia: 0.09,       // margen para girar justo antes de chocar
 };
+
+/** Segundos que tardan las cosas en llegar a su sitio nuevo y que Fermín pasa removiendo */
+export const REMOVER = { desliza: 0.5, mano: 0.95 };
 
 /** Deslizar: cuánto hay que mover el dedo para que cuente como giro */
 export const DESLIZ = 20;

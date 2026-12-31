@@ -111,6 +111,12 @@ export const sfx = {
   mordisco: () => { for (let i = 0; i < 4; i++) ruido(0.045, 0.75, azar(1400, 3200), { tipo: 'bandpass', espera: i * 0.05 }); tono('triangle', 330, 165, 0.35, 0.28, 0.1); },
   // Metal contra el borde: dos golpes de aviso
   cuchara: () => { for (const t of [0, 0.2]) { cristal(932.3, 0.24, t, 0.35); cristal(1244.5, 0.17, t, 0.3); } },
+  // Espumadera dando vueltas: dos pasadas de aceite, roce de metal y borboteo
+  remover: () => {
+    for (const t of [0, 0.36]) { ruido(0.42, 0.5, 500, { tipo: 'bandpass', a: 2200, espera: t, ataque: 0.16, q: 0.8 }); cristal(830.6, 0.08, t + 0.05, 0.2); }
+    for (let i = 0; i < 7; i++) burbuja(azar(180, 420), 0.15, 0.06 + i * 0.1);
+    chasquidos(8, 0.7, 0.35);
+  },
   choque: () => { bombazo(0.9, 0.4, 190, 40); ruido(0.7, 0.55, 5200, { tipo: 'bandpass', a: 1500, q: 0.6 }); chasquidos(12, 0.5, 0.8); },
   empezar: () => { ruido(0.45, 0.16, 700, { tipo: 'bandpass', a: 5000, ataque: 0.35 }); [440, 523.25, 659.25, 880].forEach((f, i) => lamina(f, 0.24, i * 0.08, 0.35)); },
   // Cadencia que baja: la, sol, fa, mi

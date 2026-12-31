@@ -1,8 +1,9 @@
 import Phaser from 'phaser';
+import { agitar } from './agitar';
 import { activarAudio, alternarSonido, sfx } from './audio';
 import { RES } from './alta';
 import { centro, Churro } from './churro';
-import { ANCHO, CENTRO, DESLIZ, FUENTE, PEROL, REGLAS, SALIDA } from './config';
+import { ANCHO, CENTRO, DESLIZ, FUENTE, PEROL, REGLAS, REMOVER, SALIDA } from './config';
 import { ponerDibujos } from './dibujos';
 import { musica } from './music';
 import { anotar, mejor, ponerNombre, tabla, ultimoNombre } from './records';
@@ -16,6 +17,8 @@ const tactil = () => window.matchMedia('(pointer: coarse)').matches;
 const RUEDAS = [160, 270, 380], RUEDA_Y = 560; // las tres letras del nombre
 const vibrar = (ms: number | number[]) => { try { navigator.vibrate?.(ms); } catch { /* no disponible */ } };
 const FERMIN = 1.35; // tamaño del churrero
+const MANO = { x: 67, y: 349 };
+type Punto = { x: number; y: number };
 type Texto = Phaser.GameObjects.Text;
 
 export class Juego extends Phaser.Scene {
@@ -46,6 +49,15 @@ export class Juego extends Phaser.Scene {
   private reloj = 0;    // tiempo en la pantalla actual
   private vueltas = 0;  // lo que le queda por girar a la manivela
   private dedo: { id: number; x: number; y: number } | null = null;
+  private toque: { id: number; x: number; y: number; t: number } | null = null; // empezó sobre Fermín: si no desliza, remueve
+  private removiendo = REMOVER.mano;  // segundos desde que empezó a remover
+  private remolino = 0;               // lo que ha girado el aceite
+  private origen = new WeakMap<object, Punto>(); // desde dónde se desliza cada cosa
+  private carrilDe: { n: number; desde: number; hasta: number } | null = null;
+  private onda!: Phaser.GameObjects.Graphics;
+  private ficha!: Phaser.GameObjects.Container;
+  private fichaBarra!: Phaser.GameObjects.Rectangle;
+  private fichaTexto!: Texto;
   private puesto = -1;  // sitio en la tabla de la última partida, -1 si no entra
   private seguidas = 0; // masas desde la última taza, para la nota que sube
   private letras = [0, 0, 0];
@@ -73,7 +85,7 @@ export class Juego extends Phaser.Scene {
     this.fermin = this.add.image(128, 402, 'fermin').setOrigin(0.5, 1).setScale(FERMIN).setDepth(0.5);
     this.manivela = this.add.image(x + 46, 232, 'manivela').setScale(1.1).setDepth(13);
     this.add.image(x, 238, 'churrera').setScale(1.1).setDepth(12);
-    this.mano = this.add.image(67, 349, 'mano').setScale(FERMIN).setOrigin(0.5, 0.87).setDepth(13);
+    this.mano = this.add.image(MANO.x, MANO.y, 'mano').setScale(FERMIN).setOrigin(0.5, 0.87).setDepth(13);
 
     // Aceite hirviendo: reflejos, borbotones por todo el perol y espuma junto al cobre
     this.reflejos = Array.from({ length: 6 }, () => this.add.image(0, 0, 'reflejo').setDepth(1.2).setAlpha(0.7));
@@ -94,6 +106,7 @@ export class Juego extends Phaser.Scene {
     this.migas = chorro([0xfff3d6, 0xf0a344, 0xffffff], 14);
     this.salpica = chorro([0x6b3416, 0x8a4a24, 0xb8703c], 14);
 
+    this.onda = this.add.graphics().setDepth(2.2);
     this.taza = this.add.image(0, 0, 'taza').setDepth(4).setVisible(false);
     this.aro = this.add.graphics().setDepth(3);
     this.premio = texto(0, 0, 15, '#d8321e').setOrigin(0.5).setDepth(15).setVisible(false);
@@ -115,12 +128,20 @@ export class Juego extends Phaser.Scene {
       this.add.text(0, 0, T('boton.records'), { fontFamily: FUENTE, fontSize: '15px', color: '#4a2418', strokeThickness: 0 }).setOrigin(0.5),
     ]).setDepth(20);
 
+    // Ocupa el sitio del botón de récords, que no está durante la partida
+    this.fichaTexto = this.add.text(0, -5, '', { fontFamily: FUENTE, fontSize: '13px', color: '#4a2418', strokeThickness: 0 }).setOrigin(0.5);
+    this.fichaBarra = this.add.rectangle(-60, 15, 120, 5, 0x3db873).setOrigin(0, 0.5);
+    this.ficha = this.add.container(92, 150, [
+      this.add.rectangle(0, 0, 148, 50, 0xfff6e8, 0.85).setRounded(18), this.add.rectangle(-60, 15, 120, 5, 0xe3cdb6).setOrigin(0, 0.5), this.fichaBarra, this.fichaTexto,
+    ]).setDepth(19).setVisible(false);
+
     this.btnMenu = this.add.container(70, 48, [
       this.add.rectangle(0, 0, 104, 50, 0xffd24a).setRounded(18),
       this.add.text(0, 0, T('boton.menu'), { fontFamily: FUENTE, fontSize: '15px', color: '#4a2418', strokeThickness: 0 }).setOrigin(0.5),
     ]).setDepth(20);
 
     this.entradas();
+    agitar.preparar(() => this.remover());
     this.portada();
   }
 
@@ -136,6 +157,9 @@ export class Juego extends Phaser.Scene {
       if (en(482) && (this.estado === 'jugando' || this.estado === 'pausa')) { this.pausar(); return; }
       if (this.btnRecords.visible && Math.abs(p.x - 92) < 82 && Math.abs(p.y - 150) < 33) { sfx.boton(); this.verTabla(); return; }
       if (this.estado === 'nombre') { this.tocarNombre(p.x, p.y); return; }
+      // Sin sensor se remueve tocando a Fermín o su ficha, pero al soltar: deslizar desde ahí sigue girando
+      const enFermin = (Math.abs(p.x - 128) < 72 && p.y > 225 && p.y < 405) || (Math.abs(p.x - 92) < 78 && Math.abs(p.y - 150) < 32);
+      this.toque = this.estado === 'jugando' && !agitar.activo && enFermin ? { id: p.id, x: p.x, y: p.y, t: this.reloj } : null;
       if (this.estado !== 'jugando') this.seguir();
       this.dedo = { id: p.id, x: p.x, y: p.y };
     });
@@ -148,7 +172,13 @@ export class Juego extends Phaser.Scene {
       this.partida.girar(ax > ay ? (dx > 0 ? 'der' : 'izq') : dy > 0 ? 'abajo' : 'arriba');
       d.x = p.x; d.y = p.y;
     });
-    const soltar = (p: Phaser.Input.Pointer) => { if (this.dedo?.id === p.id) this.dedo = null; };
+    const soltar = (p: Phaser.Input.Pointer) => { 
+      if (this.dedo?.id === p.id) this.dedo = null;
+      const q = this.toque;
+      if (q?.id !== p.id) return;
+      this.toque = null;
+      if (Math.hypot(p.x - q.x, p.y - q.y) < DESLIZ && this.reloj - q.t < 0.4) this.remover();
+    };
     this.input.on('pointerup', soltar); this.input.on('pointerupoutside', soltar);
 
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
@@ -163,6 +193,7 @@ export class Juego extends Phaser.Scene {
       else if (e.code === 'KeyR') { if (this.btnRecords.visible) this.verTabla(); }
       else if (e.code === 'Escape') this.abrirMenu();
       else if (e.code === 'KeyP') { if (this.estado === 'jugando' || this.estado === 'pausa') this.pausar(); }
+      else if (e.code === 'KeyH') this.remover();
       else if (dir && this.estado === 'jugando') this.partida.girar(dir);
       else if (e.code === 'Enter' || e.code === 'Space') { if (this.estado !== 'jugando') this.seguir(); }
     });
@@ -171,6 +202,44 @@ export class Juego extends Phaser.Scene {
   }
 
   private sonido() { this.btnSonido.setTexture(alternarSonido() ? 'mudo' : 'sonido'); }
+
+  /** Agitar, tecla H o tocar a Fermín. Solo hace algo en plena partida y si ya ha pasado la espera */
+  private remover() {
+    const p = this.partida;
+    if (this.estado !== 'jugando' || !p.puedeRemover) return;
+    // Lo que se ve ahora mismo es el punto de partida del deslizamiento
+    const { cuchara } = p, ver = (o: Punto) => ({ x: o.x, y: o.y });
+    const vistas = p.masas.map((m, i) => ver(this.masas[i]?.visible ? this.masas[i] : centro(m)));
+    const mosca = ver(this.mosca), pala = this.cuchara.visible ? ver(this.cuchara) : null, taza = p.taza && centro(p.taza);
+    p.remover();
+    this.origen = new WeakMap();
+    p.masas.forEach((m, i) => this.origen.set(m, vistas[i]));
+    if (p.taza && taza) this.origen.set(p.taza, { x: taza.x + PEROL.casilla / 2, y: taza.y + PEROL.casilla / 2 });
+    if (p.mosca) this.origen.set(p.mosca, mosca);
+    this.carrilDe = null;
+    if (cuchara && p.cuchara && p.cuchara !== cuchara) {
+      const [desde, hasta] = tramo(cuchara.fila, cuchara.n);
+      this.carrilDe = { n: cuchara.n, desde, hasta };
+      if (pala) this.origen.set(p.cuchara, pala);
+    }
+    this.removiendo = 0;
+    // Al agitar, el dedo apoyado se mueve sin querer: el giro se mide desde donde está ahora
+    const d = this.dedo, dedo = d && this.input.manager.pointers.find(q => q.id === d.id);
+    if (d && dedo) { d.x = dedo.x; d.y = dedo.y; }
+    sfx.remover(); vibrar([25, 40, 25]);
+    this.tweens.add({ targets: this.fermin, scaleX: FERMIN * 1.04, duration: 110, yoyo: true, repeat: 2 });
+  }
+
+  /** De 0 a 1, cuánto han avanzado las cosas hacia su sitio nuevo */
+  private get deslizado() { const k = Math.min(1, this.removiendo / REMOVER.desliza); return k * k * (3 - 2 * k); }
+  /** Dónde se ve una cosa: mientras se remueve, va girando alrededor del centro como el aceite */
+  private llevar(cosa: object, a: Punto): Punto {
+    const de = this.origen.get(cosa), k = this.deslizado;
+    if (!de || k >= 1) return a;
+    const polar = (q: Punto) => ({ r: Math.hypot(q.x - CENTRO.x, q.y - CENTRO.y), g: Math.atan2(q.y - CENTRO.y, q.x - CENTRO.x) });
+    const p = polar(de), q = polar(a), r = p.r + (q.r - p.r) * k, g = p.g + Phaser.Math.Angle.Normalize(q.g - p.g) * k;
+    return { x: CENTRO.x + Math.cos(g) * r, y: CENTRO.y + Math.sin(g) * r };
+  }
 
   /** Enter, espacio o un toque fuera de la partida */
   private seguir() {
@@ -184,7 +253,7 @@ export class Juego extends Phaser.Scene {
 
   private empezar() {
     this.cerrarPanel();
-    this.partida = new Partida();
+    this.partida = new Partida(); this.removiendo = REMOVER.mano; this.toque = null;
     this.estado = 'jugando'; this.acumulado = 0; this.espera = 0.35; this.reloj = 0;
     this.taza.setVisible(false); this.premio.setVisible(false); this.aro.clear(); this.recado.queda = 0;
     this.vueltas = 360; this.seguidas = 0; this.puesto = -1; this.alInicio = false;
@@ -218,7 +287,7 @@ export class Juego extends Phaser.Scene {
   private latir(o: Texto) { this.tweens.add({ targets: o, alpha: 0.35, duration: 650, yoyo: true, repeat: -1 }); }
 
   private portada() {
-    this.estado = 'portada'; this.partida = new Partida(); this.puesto = -1; this.alInicio = false; this.recado.queda = 0;
+    this.estado = 'portada'; this.partida = new Partida(); this.removiendo = REMOVER.mano; this.puesto = -1; this.alInicio = false; this.recado.queda = 0;
     this.abrirPanel(566, 500);
     const a = this.add.image(270, 380, 'rotulo1').setDepth(42), b = this.add.image(270, 470, 'rotulo2').setDepth(43);
     this.panel.push(a, b);
@@ -365,7 +434,8 @@ export class Juego extends Phaser.Scene {
     const dt = Math.min(ms, 50) / 1000, p = this.partida;
     this.reloj += dt;
     if (this.estado === 'jugando') {
-      if (this.espera > 0) this.espera -= dt;
+      if (agitar.preguntando) this.espera = 0.6; // la pregunta del permiso tapa la partida
+      else if (this.espera > 0) this.espera -= dt;
       else {
         this.acumulado += dt;
         this.atender(p.tiempo(dt, this.acumulado / p.paso));
@@ -381,6 +451,7 @@ export class Juego extends Phaser.Scene {
     }
     // Los récords no se tocan a media partida ni con un nombre pendiente
     this.btnRecords.setVisible(this.estado === 'portada' || (this.estado === 'fin' && this.puesto < 0));
+    this.ficha.setVisible(this.estado === 'jugando' || this.estado === 'pausa');
     musica.animar(this.estado === 'jugando' && !!p.taza);
     this.btnMenu.setVisible(this.estado !== 'menu' && this.estado !== 'nombre');
     if (this.estado !== 'pausa' && this.estado !== 'menu') this.pintar(dt);
@@ -449,7 +520,7 @@ export class Juego extends Phaser.Scene {
   // Reflejos que se mueven despacio y burbujitas alrededor del churro, que se está friendo
   private hervir(dt: number, t: number) {
     this.reflejos.forEach((o, i) => {
-      const a = i * 2.4 + t * (i % 2 ? 0.11 : -0.09), q = 60 + (i * 41) % 95;
+      const a = i * 2.4 + t * (i % 2 ? 0.11 : -0.09) + this.remolino, q = 60 + (i * 41) % 95;
       o.setPosition(CENTRO.x + Math.cos(a) * q, CENTRO.y + Math.sin(a) * q).setScale(1 + Math.sin(t * 1.3 + i) * 0.18, 0.7 + Math.cos(t * 1.1 + i) * 0.15);
     });
     if ((this.hastaFritura -= dt) > 0) return;
@@ -465,8 +536,10 @@ export class Juego extends Phaser.Scene {
     const c = this.partida.cuchara, C = PEROL.casilla, g = this.carril.clear();
     this.cuchara.setVisible(!!c && c.aviso <= 0);
     if (!c) return;
-    const [desde, hasta] = tramo(c.fila, c.n), largo = (hasta - desde + 1) * C;
-    const x0 = PEROL.x + (c.fila ? desde : c.n) * C, y0 = PEROL.y + (c.fila ? c.n : desde) * C;
+    let [desde, hasta] = tramo(c.fila, c.n), n = c.n;
+    const k = this.deslizado, de = this.carrilDe;
+    if (de && k < 1) { n = de.n + (n - de.n) * k; desde = de.desde + (desde - de.desde) * k; hasta = de.hasta + (hasta - de.hasta) * k; }
+    const largo = (hasta - desde + 1) * C, x0 = PEROL.x + (c.fila ? desde : n) * C, y0 = PEROL.y + (c.fila ? n : desde) * C;
     const avisa = c.aviso > 0, alfa = avisa ? 0.3 + 0.18 * Math.sin(t * 16) : 0.16;
     g.fillStyle(0xe8432e, alfa).fillRoundedRect(x0, y0, c.fila ? largo : C, c.fila ? C : largo, 12);
     // Todo se calcula a lo largo del carril y luego se coloca en fila o columna
@@ -476,7 +549,10 @@ export class Juego extends Phaser.Scene {
       g.fillStyle(0xd8321e, 0.9).fillTriangle(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
     }
     const p = pto((c.pos - REGLAS.cucharaLargo / 2) * C, 0);
-    this.cuchara.setPosition(p.x, p.y).setAngle(c.fila ? (c.sentido > 0 ? 0 : 180) : c.sentido > 0 ? 90 : -90);
+    // Al remover, sale del aceite hacia la entrada de su carril nuevo
+    const sale = k < 1 && this.origen.get(c);
+    if (sale) this.cuchara.setVisible(true);
+    this.cuchara.setAlpha(sale ? 1 - k : 1).setPosition(sale ? sale.x + (p.x - sale.x) * k : p.x, sale ? sale.y + (p.y - sale.y) * k : p.y).setAngle(c.fila ? (c.sentido > 0 ? 0 : 180) : c.sentido > 0 ? 90 : -90);
   }
 
   private flotar(x: number, y: number, t: string, tam: number, color: string) {
@@ -491,7 +567,7 @@ export class Juego extends Phaser.Scene {
     for (let i = 0; i < Math.max(p.masas.length, this.masas.length); i++) {
       const o = this.masas[i] ??= this.add.image(0, 0, 'masa').setDepth(4), m = p.masas[i];
       o.setVisible(!!m);
-      if (m) { const c = centro(m); const punta = p.churro[0], enLinea = this.estado === 'jugando' && (punta.x === m.x || punta.y === m.y);
+      if (m) { const c = this.llevar(m, centro(m)); const punta = p.churro[0], enLinea = this.estado === 'jugando' && (punta.x === m.x || punta.y === m.y);
         // Crece cuando la tienes en línea: es el momento de girar
         o.setPosition(c.x, c.y).setScale((enLinea ? 1.12 : 0.9) + Math.sin(t * 4 + i * 2) * 0.05); }
     }
@@ -499,7 +575,7 @@ export class Juego extends Phaser.Scene {
     this.aro.clear();
     this.taza.setVisible(!!p.taza); this.premio.setVisible(!!p.taza);
     if (p.taza) {
-      const c = centro(p.taza), x = c.x + PEROL.casilla / 2, y = c.y + PEROL.casilla / 2, q = p.taza.queda / REGLAS.tazaDura, urge = p.taza.queda < 4;
+      const c = centro(p.taza), { x, y } = this.llevar(p.taza, { x: c.x + PEROL.casilla / 2, y: c.y + PEROL.casilla / 2 }), q = p.taza.queda / REGLAS.tazaDura, urge = p.taza.queda < 4;
       this.taza.setPosition(x + (urge ? Math.sin(t * 40) * 1.5 : 0) + 3, y);
       this.aro.fillStyle(0xfff6e8, 0.75).fillCircle(x, y, 38).lineStyle(6, urge ? 0xe8432e : 0x3db873).beginPath().arc(x, y, 38, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, q)).strokePath();
       this.premio.setText(`+${p.premio}`).setPosition(Phaser.Math.Clamp(x, 60, ANCHO - 60), y > 410 ? y - 50 : y + 52);
@@ -507,14 +583,14 @@ export class Juego extends Phaser.Scene {
     const m = p.mosca;
     this.mosca.setVisible(!!m);
     if (m) {
-      const o = centro(m), k = Math.min(1, dt * 14), x = this.mosca.x + (o.x - this.mosca.x) * k, y = this.mosca.y + (o.y - this.mosca.y) * k;
+      const o = this.llevar(m, centro(m)), k = this.deslizado < 1 ? 1 : Math.min(1, dt * 14), x = this.mosca.x + (o.x - this.mosca.x) * k, y = this.mosca.y + (o.y - this.mosca.y) * k;
       if (!m.posada) this.mosca.setRotation(Math.atan2(y - this.mosca.y, x - this.mosca.x) + Math.PI / 2 + Math.sin(t * 9) * 0.25);
       this.mosca.setPosition(x, y).setScale((m.posada ? 0.95 : 1.1) * (1 + Math.sin(t * 60) * 0.06), m.posada ? 0.95 : 1.1);
     }
     this.pintarCuchara(t);
     // Fermín señala hacia donde va el churro y le da a la manivela con cada masa
     const meta = Phaser.Math.DegToRad(APUNTA[this.estado === 'portada' ? 'arriba' : p.dir]);
-    this.mano.setRotation(Phaser.Math.Angle.RotateTo(this.mano.rotation, meta, dt * 14));
+    this.menear(dt, meta);
     if (this.vueltas > 0) { const g = Math.min(this.vueltas, dt * 900); this.vueltas -= g; this.manivela.angle += g; }
 
     encajar(this.puntos.setText(String(p.puntos)), 26, 180);
@@ -522,6 +598,35 @@ export class Juego extends Phaser.Scene {
     this.largo.setText(T('marcador.largo', { n: p.largo }));
     if (this.recado.queda > 0) this.recado.queda -= dt;
     this.barra.setText(this.recado.queda > 0 ? this.recado.t : p.taza ? T('barra.premio', { n: p.premio }) : p.paraTaza === 1 ? T('barra.falta_una') : T('barra.falta', { n: p.paraTaza }));
+    this.pintarFicha();
     this.hervir(dt, t);
+  }
+
+  /** La mano señala el rumbo; al remover, mete la espumadera y da dos vueltas por debajo del churro, sin taparlo */
+  private menear(dt: number, meta: number) {
+    const k = Math.min(1, this.removiendo / REMOVER.mano), dentro = k < 1, g = this.onda.clear();
+    this.removiendo = Math.min(REMOVER.mano, this.removiendo + dt);
+    const mete = dentro ? Phaser.Math.Easing.Sine.InOut(Math.min(1, Math.min(k, 1 - k) * 5)) : 0, a = k * Math.PI * 4;
+    this.mano.setDepth(dentro ? 3.5 : 13).setPosition(MANO.x + (150 + Math.cos(a) * 34 - MANO.x) * mete, MANO.y + (440 + Math.sin(a) * 28 - MANO.y) * mete);
+    this.mano.setRotation(Phaser.Math.Angle.RotateTo(this.mano.rotation, dentro && k < 0.8 ? 2.4 + Math.cos(a) * 0.3 : meta, dt * 14));
+    if (!dentro) return;
+    // El aceite gira: estelas que se apagan y los reflejos detrás
+    const fuerza = Math.sin(k * Math.PI);
+    this.remolino += dt * 5 * fuerza;
+    for (let i = 0; i < 9; i++) {
+      const radio = 50 + i * 21, ini = i * 2.4 + k * (7 - i * 0.35);
+      g.lineStyle(i % 2 ? 5 : 8, 0xfffbe6, 0.55 * fuerza).beginPath().arc(CENTRO.x, CENTRO.y, radio, ini, ini + 1.1 + (i % 3) * 0.3).strokePath();
+    }
+    const punta = this.mano.rotation - Math.PI / 2;
+    this.fritura.emitParticleAt(this.mano.x + Math.cos(punta) * 80 + Math.random() * 30 - 15, this.mano.y + Math.sin(punta) * 80 + Math.random() * 30 - 15);
+  }
+
+  /** Ficha con la forma de remover y una barrita que se llena durante la espera */
+  private pintarFicha() {
+    const falta = this.partida.hastaRemover, lista = falta <= 0;
+    const como = agitar.activo ? 'agita' : this.modo === 'teclado' ? 'teclado' : 'toca';
+    encajar(this.fichaTexto.setText(T(`remover.${lista ? como : 'espera'}`)), 13, 128);
+    this.fichaBarra.setScale(1 - falta / REGLAS.remueveCada, 1);
+    this.ficha.setAlpha(lista ? 1 : 0.6);
   }
 }
